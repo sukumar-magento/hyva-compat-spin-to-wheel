@@ -1,0 +1,668 @@
+<?php
+/**
+ * Copyright © Mage2Expert. All rights reserved.
+ *
+ * Vanilla version of Mage2Expert_SpinToWheel/js/view/spin-wheel.js and js/model/spin-service.js for
+ * Hyvä. It renders the same markup and classes as the base module's micro-templates (welcome form,
+ * wheel, result form, split panel), so the base module's stylesheet applies unchanged. All campaign
+ * data, eligibility, segment selection and coupons stay server-side in the base module.
+ *
+ * @var \Magento\Framework\View\Element\Template $block
+ * @var \Magento\Framework\Escaper $escaper
+ * @var \Hyva\Theme\ViewModel\HyvaCsp $hyvaCsp
+ */
+?>
+<script>
+    (() => {
+        'use strict';
+
+        const root = document.getElementById('mage2expert-spintowheel-root');
+        if (!root || root.dataset.spintowheelReady) {
+            return;
+        }
+        root.dataset.spintowheelReady = '1';
+
+        let options;
+        try {
+            options = JSON.parse(root.dataset.spintowheelConfig || '{}');
+        } catch (e) {
+            return;
+        }
+
+        // Keep in sync with the base module's spin-wheel.js palette.
+        const DEFAULT_COLORS = ['#F94144', '#F3722C', '#F8961E', '#F9C74F', '#90BE6D', '#43AA8B', '#577590', '#277DA1'];
+        const STORAGE_PREFIX = 'mage2expert_spintowheel_won_';
+        const i18n = {
+            close: '<?= $escaper->escapeJs(__('Close')) ?>',
+            error: '<?= $escaper->escapeJs(__('Something went wrong. Please try again.')) ?>',
+            expires: '<?= $escaper->escapeJs(__('Expires: ')) ?>'
+        };
+
+        let overlay = null;
+        let overlayClosable = true;
+        const triggerButtons = {};
+
+        /* ---------- small DOM helpers ---------- */
+
+        const el = (tag, className, text) => {
+            const node = document.createElement(tag);
+            if (className) {
+                node.className = className;
+            }
+            if (text !== undefined && text !== null) {
+                node.textContent = String(text);
+            }
+            return node;
+        };
+        const cssUrl = (url) => 'url(' + JSON.stringify(String(url)) + ')';
+        const closeButton = () => {
+            const button = el('button', 'mage2expert-spintowheel-close', '×');
+            button.type = 'button';
+            button.dataset.role = 'close';
+            button.setAttribute('aria-label', i18n.close);
+            return button;
+        };
+
+        /* ---------- server calls (spin-service.js) ---------- */
+
+        const getJson = (url, params) => {
+            const target = new URL(url, window.location.href);
+            Object.entries(params || {}).forEach(([key, value]) => target.searchParams.set(key, value));
+            return fetch(target.toString(), {headers: {'X-Requested-With': 'XMLHttpRequest'}})
+                .then((response) => {
+                    if (!response.ok) {
+                        throw new Error(String(response.status));
+                    }
+                    return response.json();
+                });
+        };
+        const play = (campaignId, email, name) => {
+            const body = new URLSearchParams();
+            body.append('campaign_id', campaignId);
+            body.append('email', email || '');
+            body.append('name', name || '');
+            body.append('form_key', hyva.getFormKey());
+            return fetch(options.playUrl, {
+                method: 'POST',
+                headers: {'X-Requested-With': 'XMLHttpRequest'},
+                body
+            }).then((response) => {
+                if (!response.ok) {
+                    throw new Error(String(response.status));
+                }
+                return response.json();
+            });
+        };
+
+        /* ---------- campaign data mapping ---------- */
+
+        const welcomeData = (campaign) => {
+            const c = campaign.welcome_form || {};
+            return {
+                heading: c.heading,
+                description: c.description,
+                logo: c.logo,
+                backgroundColor: c.background_color,
+                backgroundImage: c.background_image,
+                textColor: c.text_color,
+                nameLabel: c.name_label,
+                emailLabel: c.email_label,
+                spinButtonLabel: c.spin_button_label,
+                spinButtonBgColor: c.spin_button_bg_color,
+                spinButtonTextColor: c.spin_button_text_color,
+                progressEnabled: !!c.progress_enabled,
+                progressPercent: c.progress_percent,
+                progressLabel: c.progress_label
+            };
+        };
+        const wheelData = (campaign) => {
+            const c = campaign.wheel || {};
+            return {
+                backgroundColor: c.background_color,
+                backgroundImage: c.background_image,
+                backgroundRepeat: !!c.background_repeat,
+                segmentFontSize: c.segment_font_size,
+                segmentTextColor: c.segment_text_color,
+                pointerImage: c.pointer_image,
+                pointerStrokeColor: c.pointer_stroke_color,
+                innerWheelEnabled: !!c.inner_wheel_enabled,
+                innerRadius: c.inner_radius,
+                centerLogo: c.center_logo,
+                centerColor: c.center_color
+            };
+        };
+
+        /* ---------- markup (welcome-form, wheel, result-form, panel templates) ---------- */
+
+        const buildWelcomeForm = (data, withClose) => {
+            const box = el('div', 'mage2expert-spintowheel-welcome-form');
+            box.style.backgroundColor = data.backgroundColor || '#ffffff';
+            box.style.color = data.textColor || '#333333';
+            if (data.backgroundImage) {
+                box.style.backgroundImage = cssUrl(data.backgroundImage);
+            }
+            if (withClose) {
+                box.appendChild(closeButton());
+            }
+            if (data.logo) {
+                const logo = el('img', 'mage2expert-spintowheel-welcome-form__logo');
+                logo.src = data.logo;
+                logo.alt = '';
+                box.appendChild(logo);
+            }
+            box.appendChild(el('h2', 'mage2expert-spintowheel-welcome-form__heading', data.heading || 'Spin to Win!'));
+            box.appendChild(el('p', 'mage2expert-spintowheel-welcome-form__description', data.description || ''));
+
+            const form = el('form', 'mage2expert-spintowheel-welcome-form__fields');
+            form.dataset.role = 'spin-form';
+            form.noValidate = false;
+
+            const field = (label, type, name, role, required) => {
+                const wrap = el('div', 'field');
+                const id = 'mage2expert-spintowheel-' + name;
+                const labelEl = el('label', '', label);
+                labelEl.htmlFor = id;
+                const input = el('input');
+                input.type = type;
+                input.name = name;
+                input.id = id;
+                input.dataset.role = role;
+                if (required) {
+                    input.required = true;
+                }
+                wrap.appendChild(labelEl);
+                wrap.appendChild(input);
+                return wrap;
+            };
+            form.appendChild(field(data.nameLabel || 'Name', 'text', 'name', 'input-name', false));
+            form.appendChild(field(data.emailLabel || 'Email', 'email', 'email', 'input-email', true));
+
+            if (data.progressEnabled) {
+                const progress = el('div', 'mage2expert-spintowheel-progress');
+                const bar = el('div', 'mage2expert-spintowheel-progress__bar');
+                const fill = el('span');
+                fill.style.width = (parseFloat(data.progressPercent) || 0) + '%';
+                bar.appendChild(fill);
+                progress.appendChild(bar);
+                progress.appendChild(el('span', 'mage2expert-spintowheel-progress__label', data.progressLabel || ''));
+                form.appendChild(progress);
+            }
+
+            const error = el('div', 'mage2expert-spintowheel-error');
+            error.dataset.role = 'error';
+            error.hidden = true;
+            form.appendChild(error);
+
+            const submit = el('button', 'mage2expert-spintowheel-spin-button', data.spinButtonLabel || 'Spin Now');
+            submit.type = 'submit';
+            submit.style.backgroundColor = data.spinButtonBgColor || '#e02020';
+            submit.style.color = data.spinButtonTextColor || '#ffffff';
+            form.appendChild(submit);
+
+            box.appendChild(form);
+            return box;
+        };
+
+        const buildWheel = (data) => {
+            const wrapper = el('div', 'mage2expert-spintowheel-wheel-wrapper');
+            const clip = el('div', 'mage2expert-spintowheel-wheel-clip');
+            const wheel = el('div', 'mage2expert-spintowheel-wheel');
+            wheel.dataset.role = 'wheel';
+            wheel.style.backgroundColor = data.backgroundColor || '#ffffff';
+            if (data.backgroundImage) {
+                wheel.style.backgroundImage = cssUrl(data.backgroundImage);
+                wheel.style.backgroundRepeat = data.backgroundRepeat ? 'repeat' : 'no-repeat';
+            }
+            wheel.style.fontSize = (parseInt(data.segmentFontSize, 10) || 16) + 'px';
+            wheel.style.color = data.segmentTextColor || '#333333';
+            clip.appendChild(wheel);
+            wrapper.appendChild(clip);
+
+            const pointer = el('div', 'mage2expert-spintowheel-wheel__pointer');
+            if (data.pointerImage) {
+                pointer.style.backgroundImage = cssUrl(data.pointerImage);
+            } else {
+                pointer.style.backgroundColor = data.pointerStrokeColor || '#222222';
+            }
+            wrapper.appendChild(pointer);
+
+            if (data.innerWheelEnabled) {
+                const center = el('div', 'mage2expert-spintowheel-wheel__center');
+                const size = (parseInt(data.innerRadius, 10) || 40) + 'px';
+                center.style.backgroundColor = data.centerColor || '#ffffff';
+                center.style.width = size;
+                center.style.height = size;
+                if (data.centerLogo) {
+                    const logo = el('img');
+                    logo.src = data.centerLogo;
+                    logo.alt = '';
+                    center.appendChild(logo);
+                }
+                wrapper.appendChild(center);
+            }
+            return wrapper;
+        };
+
+        const buildResult = (data, withClose) => {
+            const box = el('div', 'mage2expert-spintowheel-result-form');
+            if (withClose) {
+                box.appendChild(closeButton());
+            }
+            box.appendChild(el('h2', 'mage2expert-spintowheel-result-form__heading', data.heading));
+            box.appendChild(el('p', 'mage2expert-spintowheel-result-form__description', data.description));
+            if (data.won) {
+                const coupon = el('div', 'mage2expert-spintowheel-result-form__coupon');
+                coupon.style.backgroundColor = data.couponBgColor || '#f5f5f5';
+                coupon.style.color = data.couponTextColor || '#333333';
+                const code = el('span', '', data.couponCode);
+                code.dataset.role = 'coupon-code';
+                coupon.appendChild(code);
+                box.appendChild(coupon);
+            }
+            if (data.couponExpiry) {
+                box.appendChild(el('p', 'mage2expert-spintowheel-result-form__expiry', data.expiryText));
+            }
+            if (data.won) {
+                const shop = el('a', 'mage2expert-spintowheel-result-form__shop-now', data.shopNowLabel || 'Shop Now');
+                shop.href = data.shopNowUrl;
+                shop.style.backgroundColor = data.shopNowBgColor || '#e02020';
+                shop.style.color = data.shopNowTextColor || '#ffffff';
+                box.appendChild(shop);
+            }
+            return box;
+        };
+
+        /* ---------- wheel painting and spinning ---------- */
+
+        const paintWheel = (wheel, segments, sliceAngle) => {
+            const stops = [];
+            let wrapStop = null;
+            wheel.querySelectorAll('.mage2expert-spintowheel-wheel__label').forEach((label) => label.remove());
+
+            segments.forEach((segment, i) => {
+                const color = DEFAULT_COLORS[i % DEFAULT_COLORS.length];
+                // Segment 0 is centred under the pointer (0deg, 12 o'clock).
+                const midAngle = i * sliceAngle;
+                const start = midAngle - sliceAngle / 2;
+                const end = midAngle + sliceAngle / 2;
+                const needsFlip = midAngle > 90 && midAngle < 270;
+
+                const label = el('span', 'mage2expert-spintowheel-wheel__label');
+                label.style.transform = 'rotate(' + (midAngle - 90) + 'deg)';
+                const text = el('span', 'mage2expert-spintowheel-wheel__label-text', segment.label);
+                text.style.transform = 'translateY(-50%)' + (needsFlip ? ' rotate(180deg)' : '');
+                label.appendChild(text);
+
+                // conic-gradient has no negative stops: split the wedge that straddles 0deg.
+                if (start < 0) {
+                    stops.push(color + ' 0deg ' + end + 'deg');
+                    wrapStop = color + ' ' + (360 + start) + 'deg 360deg';
+                } else {
+                    stops.push(color + ' ' + start + 'deg ' + end + 'deg');
+                }
+                wheel.appendChild(label);
+            });
+            if (wrapStop) {
+                stops.push(wrapStop);
+            }
+            wheel.style.backgroundImage = 'conic-gradient(' + stops.join(', ') + ')';
+        };
+
+        const findSegmentIndex = (segments, target) => {
+            const index = segments.findIndex((segment) => segment.label === (target || {}).label);
+            return index === -1 ? 0 : index;
+        };
+
+        const rotateTo = (wheel, segments, response) => {
+            const sliceAngle = 360 / Math.max(segments.length, 1);
+            const targetIndex = findSegmentIndex(segments, response.segment);
+            setTimeout(() => {
+                const landingAngle = 360 - targetIndex * sliceAngle;
+                wheel.style.transition = 'transform 5s cubic-bezier(0.17, 0.67, 0.32, 1)';
+                wheel.style.transform = 'rotate(' + (360 * 6 + landingAngle) + 'deg)';
+            }, 50);
+        };
+
+        /* ---------- overlay ---------- */
+
+        const closeOverlay = () => {
+            if (overlay && overlayClosable) {
+                overlay.classList.remove('mage2expert-spintowheel-open');
+            }
+        };
+
+        const openOverlay = (content, campaign, keepOpen) => {
+            if (!overlay) {
+                overlay = el('div', 'mage2expert-spintowheel-overlay');
+                overlay.setAttribute('role', 'dialog');
+                overlay.setAttribute('aria-modal', 'true');
+                document.body.appendChild(overlay);
+            }
+            overlay.classList.toggle('mage2expert-spintowheel-sidebar', campaign.view_type === 'sidebar');
+            overlay.classList.toggle('mage2expert-spintowheel-full', campaign.wheel_view === 'full');
+            overlay.replaceChildren(content);
+            overlay.classList.add('mage2expert-spintowheel-open');
+            overlayClosable = !keepOpen;
+            content.querySelectorAll('[data-role="close"]').forEach((button) => {
+                button.addEventListener('click', closeOverlay);
+            });
+        };
+
+        /* ---------- won-coupon storage ---------- */
+
+        const getStoredWin = (campaignId) => {
+            try {
+                const raw = window.localStorage.getItem(STORAGE_PREFIX + campaignId);
+                return raw ? JSON.parse(raw) : null;
+            } catch (e) {
+                return null;
+            }
+        };
+        const persistIfWon = (campaign, email, response) => {
+            if (options.previewMode || response.status !== 'won') {
+                return;
+            }
+            try {
+                window.localStorage.setItem(STORAGE_PREFIX + campaign.campaign_id, JSON.stringify({
+                    email,
+                    couponCode: response.coupon_code,
+                    expiry: response.coupon_expiry,
+                    segment: response.segment
+                }));
+            } catch (e) {
+                // localStorage unavailable: the coupon was already shown and emailed.
+            }
+        };
+
+        /* ---------- flow ---------- */
+
+        const showResult = (campaign, response, inline) => {
+            const config = campaign.result_form || {};
+            const segment = response.segment || {};
+            const won = response.status === 'won';
+            const data = {
+                heading: segment.heading,
+                description: segment.description,
+                won,
+                couponCode: response.coupon_code,
+                couponBgColor: config.coupon_bg_color,
+                couponTextColor: config.coupon_text_color,
+                shopNowLabel: config.shop_now_label,
+                shopNowBgColor: config.shop_now_bg_color,
+                shopNowTextColor: config.shop_now_text_color,
+                shopNowUrl: '/',
+                couponExpiry: !!response.coupon_expiry,
+                expiryText: response.coupon_expiry ? i18n.expires + response.coupon_expiry : ''
+            };
+
+            if (inline && overlay) {
+                const left = overlay.querySelector('[data-role="panel-left"]');
+                if (left) {
+                    left.replaceChildren(buildResult(data, false));
+                }
+                overlayClosable = true;
+            } else {
+                openOverlay(buildResult(data, true), campaign);
+            }
+
+            if (won) {
+                updateTriggerToWonState(campaign, response);
+            }
+        };
+
+        const simulateSpin = (campaign) => {
+            const segments = campaign.segments || [];
+            let total = 0;
+            segments.forEach((segment) => {
+                total += parseInt(segment.gravity, 10) || 10;
+            });
+            const roll = Math.random() * (total || 1);
+            let cumulative = 0;
+            let chosen = segments[0] || {};
+            segments.some((segment) => {
+                cumulative += parseInt(segment.gravity, 10) || 10;
+                if (roll <= cumulative) {
+                    chosen = segment;
+                    return true;
+                }
+                return false;
+            });
+            return {
+                success: true,
+                status: chosen.type === 'win' ? 'won' : 'lost',
+                segment: {label: chosen.label, heading: chosen.heading, description: chosen.description},
+                coupon_code: chosen.type === 'win'
+                    ? 'PREVIEW-' + Math.random().toString(36).slice(2, 8).toUpperCase()
+                    : null,
+                coupon_expiry: null
+            };
+        };
+
+        const spinToResult = (campaign, response, email) => {
+            const segments = campaign.segments || [];
+            let wheel;
+
+            if (campaign.wheel_view === 'full') {
+                const screen = el('div', 'mage2expert-spintowheel-wheel-screen');
+                screen.appendChild(closeButton());
+                screen.appendChild(buildWheel(wheelData(campaign)));
+                openOverlay(screen, campaign, true);
+                wheel = screen.querySelector('[data-role="wheel"]');
+                paintWheel(wheel, segments, 360 / Math.max(segments.length, 1));
+            } else {
+                wheel = overlay.querySelector('[data-role="wheel"]');
+                overlayClosable = false;
+                const left = overlay.querySelector('[data-role="panel-left"]');
+                if (left) {
+                    left.replaceChildren();
+                }
+            }
+
+            rotateTo(wheel, segments, response);
+            setTimeout(() => {
+                persistIfWon(campaign, email, response);
+                showResult(campaign, response, campaign.wheel_view !== 'full');
+            }, 5200);
+        };
+
+        const submitSpin = (campaign, form) => {
+            const email = (form.querySelector('[data-role="input-email"]') || {}).value || '';
+            const name = (form.querySelector('[data-role="input-name"]') || {}).value || '';
+            const errorEl = form.querySelector('[data-role="error"]');
+            const submit = form.querySelector('[type="submit"]');
+            const showError = (message) => {
+                errorEl.textContent = message;
+                errorEl.hidden = false;
+                submit.disabled = false;
+            };
+
+            if (options.previewMode) {
+                spinToResult(campaign, simulateSpin(campaign), email);
+                return;
+            }
+            // One request per entry: every accepted spin can mint a real coupon.
+            if (submit.disabled) {
+                return;
+            }
+            submit.disabled = true;
+            errorEl.hidden = true;
+
+            play(campaign.campaign_id, email, name).then((response) => {
+                if (!response.success) {
+                    showError(response.message || i18n.error);
+                    return;
+                }
+                spinToResult(campaign, response, email);
+            }).catch(() => showError(i18n.error));
+        };
+
+        const bindForm = (container, campaign) => {
+            const form = container.querySelector('[data-role="spin-form"]');
+            form.addEventListener('submit', (event) => {
+                event.preventDefault();
+                submitSpin(campaign, form);
+            });
+        };
+
+        const showWelcome = (campaign) => {
+            if (campaign.wheel_view === 'full') {
+                const form = buildWelcomeForm(welcomeData(campaign), true);
+                bindForm(form, campaign);
+                openOverlay(form, campaign);
+                return;
+            }
+
+            const segments = campaign.segments || [];
+            const panel = el('div', 'mage2expert-spintowheel-panel');
+            panel.appendChild(closeButton());
+            const left = el('div', 'mage2expert-spintowheel-panel__left');
+            left.dataset.role = 'panel-left';
+            const right = el('div', 'mage2expert-spintowheel-panel__right');
+            right.dataset.role = 'panel-right';
+            left.appendChild(buildWelcomeForm(welcomeData(campaign), false));
+            right.appendChild(buildWheel(wheelData(campaign)));
+            panel.appendChild(left);
+            panel.appendChild(right);
+            bindForm(left, campaign);
+
+            // The labels are placed from the wheel's rendered size, so open the overlay first.
+            openOverlay(panel, campaign);
+            paintWheel(panel.querySelector('[data-role="wheel"]'), segments, 360 / Math.max(segments.length, 1));
+        };
+
+        /* ---------- trigger button ---------- */
+
+        const renderTrigger = (campaign, wonData) => {
+            const trigger = campaign.trigger || {};
+            const isWon = !!wonData;
+            const button = el(
+                'button',
+                'mage2expert-spintowheel-trigger mage2expert-spintowheel-position-' +
+                    (campaign.trigger_position || 'bottom_right'),
+                isWon ? (trigger.won_coupon_label || 'View My Coupon') : (trigger.button_label || 'Spin to Win')
+            );
+            button.type = 'button';
+            const bg = isWon ? trigger.won_coupon_bg_color : trigger.button_bg_color;
+            const color = isWon ? trigger.won_coupon_text_color : trigger.button_text_color;
+            if (bg) {
+                button.style.backgroundColor = bg;
+            }
+            if (color) {
+                button.style.color = color;
+            }
+            button.addEventListener('click', () => {
+                if (button.dataset.wonCoupon) {
+                    showResult(campaign, JSON.parse(button.dataset.wonCoupon));
+                } else {
+                    showWelcome(campaign);
+                }
+            });
+            if (isWon) {
+                button.dataset.wonCoupon = JSON.stringify({
+                    status: 'won',
+                    segment: wonData.segment,
+                    coupon_code: wonData.couponCode,
+                    coupon_expiry: wonData.expiry
+                });
+            }
+            triggerButtons[campaign.campaign_id] = button;
+            document.body.appendChild(button);
+        };
+
+        const updateTriggerToWonState = (campaign, response) => {
+            const button = triggerButtons[campaign.campaign_id];
+            const trigger = campaign.trigger || {};
+            if (!button) {
+                return;
+            }
+            if (trigger.won_coupon_button_enabled === false) {
+                button.remove();
+                delete triggerButtons[campaign.campaign_id];
+                return;
+            }
+            button.textContent = trigger.won_coupon_label || 'View My Coupon';
+            button.dataset.wonCoupon = JSON.stringify({
+                status: 'won',
+                segment: response.segment,
+                coupon_code: response.coupon_code,
+                coupon_expiry: response.coupon_expiry
+            });
+        };
+
+        const scheduleReveal = (campaign) => {
+            const trigger = campaign.trigger || {};
+            const button = triggerButtons[campaign.campaign_id];
+            const value = parseInt(trigger.trigger_value, 10) || 0;
+            const reveal = () => button.classList.add('mage2expert-spintowheel-visible');
+
+            if (!button) {
+                return;
+            }
+            if (options.previewMode) {
+                reveal();
+                return;
+            }
+            if (trigger.trigger_type === 'scroll') {
+                const onScroll = () => {
+                    const max = document.documentElement.scrollHeight - window.innerHeight;
+                    if (max <= 0 || (window.scrollY / max) * 100 >= value) {
+                        reveal();
+                        window.removeEventListener('scroll', onScroll);
+                    }
+                };
+                window.addEventListener('scroll', onScroll, {passive: true});
+            } else {
+                setTimeout(reveal, value * 1000);
+            }
+        };
+
+        const matchesPageScope = (campaign) => {
+            let scope = (campaign.trigger || {}).page_scope;
+            const bodyClass = document.body.className;
+            if (!scope || scope.length === 0) {
+                return true;
+            }
+            if (!Array.isArray(scope)) {
+                scope = String(scope).split(',');
+            }
+            if (scope.indexOf('all') !== -1) {
+                return true;
+            }
+            const classes = {
+                home: 'cms-index-index',
+                category: 'catalog-category-view',
+                product: 'catalog-product-view',
+                cart: 'checkout-cart-index',
+                cms: 'cms-page-view'
+            };
+            return scope.some((page) => classes[page] && bodyClass.indexOf(classes[page]) !== -1);
+        };
+
+        const initCampaign = (campaign) => {
+            // Preview always starts fresh; a real win must not change how previews look.
+            renderTrigger(campaign, options.previewMode ? null : getStoredWin(campaign.campaign_id));
+            scheduleReveal(campaign);
+            if (options.previewMode) {
+                showWelcome(campaign);
+            }
+        };
+
+        const start = () => {
+            if (!options.campaignsUrl) {
+                return;
+            }
+            getJson(options.campaignsUrl).then((response) => {
+                (response.campaigns || []).filter(matchesPageScope).forEach(initCampaign);
+            }).catch(() => {
+                // Spin to Win is progressive enhancement: never break the page.
+            });
+        };
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', start, {once: true});
+        } else {
+            start();
+        }
+    })();
+</script>
+<?php $hyvaCsp->registerInlineScript() ?>

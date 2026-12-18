@@ -1,0 +1,37 @@
+/*
+ * Mage2Expert Spin To Wheel - Hyvä adjustments.
+ * The base module's spin-to-win.css is still loaded; these rules restore the typography it gets from
+ * Luma's base styles (Tailwind's preflight resets headings, paragraphs and form fields).
+ */
+.mage2expert-spintowheel-overlay .mage2expert-spintowheel-welcome-form__heading,
+.mage2expert-spintowheel-overlay .mage2expert-spintowheel-result-form__heading {
+  font-size: 26px;
+  font-weight: 300;
+  line-height: 1.1;
+  margin: 0 0 20px;
+}
+.mage2expert-spintowheel-overlay .mage2expert-spintowheel-welcome-form__description,
+.mage2expert-spintowheel-overlay .mage2expert-spintowheel-result-form__description,
+.mage2expert-spintowheel-overlay .mage2expert-spintowheel-result-form__expiry {
+  font-size: 14px;
+  line-height: 1.43;
+  margin: 0 0 10px;
+}
+.mage2expert-spintowheel-overlay .mage2expert-spintowheel-welcome-form .field label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.mage2expert-spintowheel-overlay .mage2expert-spintowheel-welcome-form .field input {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  font-size: 14px;
+  border: 1px solid #c2c2c2;
+  border-radius: 1px;
+}
+.mage2expert-spintowheel-overlay .mage2expert-spintowheel-spin-button,
+.mage2expert-spintowheel-trigger {
+  font-size: 14px;
+}

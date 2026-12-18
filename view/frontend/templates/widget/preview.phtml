@@ -1,0 +1,22 @@
+<?php
+/**
+ * Copyright © Mage2Expert. All rights reserved.
+ *
+ * Hyvä version of Mage2Expert_SpinToWheel::widget/preview.phtml (campaign preview page).
+ *
+ * @var \Mage2Expert\SpinToWheel\Block\Widget\Preview $block
+ * @var \Magento\Framework\Escaper $escaper
+ */
+?>
+<div class="mage2expert-spintowheel-preview-banner">
+    <strong><?= $escaper->escapeHtml(__('Preview: %1', $block->getCampaignName())) ?></strong>
+    <span><?= $escaper->escapeHtml(
+        __('Simulated only - spins here don\'t create real coupons or count against limits.')
+    ) ?></span>
+</div>
+<div id="mage2expert-spintowheel-root"
+     data-spintowheel-config="<?= $escaper->escapeHtmlAttr($block->getComponentJsonConfig()) ?>"></div>
+<?= $block->getLayout()
+    ->createBlock(\Magento\Framework\View\Element\Template::class)
+    ->setTemplate('Mage2Expert_HyvaCompatSpinToWheel::script.phtml')
+    ->toHtml() ?>
